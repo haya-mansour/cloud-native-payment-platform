@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net"
 
 	pb "github.com/haya-mansour/cloud-native-payment-platform/risk-service/gen/riskv1"
+	"github.com/haya-mansour/cloud-native-payment-platform/risk-service/internal/risk"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -14,6 +16,7 @@ import (
 
 type riskServer struct {
 	pb.UnimplementedRiskServiceServer
+	engine *risk.Engine
 }
 
 func (s *riskServer) AssessPayment(
@@ -21,32 +24,48 @@ func (s *riskServer) AssessPayment(
 	req *pb.AssessPaymentRequest,
 ) (*pb.AssessPaymentResponse, error) {
 
-	if req.GetAmountMinor() <= 0 ||
-		req.GetPaymentId() == "" ||
-		req.GetAccountId() == "" {
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
+
+	result, err := s.engine.Assess(risk.Payment{
+		PaymentID:   req.GetPaymentId(),
+		AccountID:   req.GetAccountId(),
+		AmountMinor: req.GetAmountMinor(),
+		Currency:    req.GetCurrency(),
+	})
+
+	if err != nil {
+		if errors.Is(err, risk.ErrInvalidPayment) {
+			return nil, status.Error(
+				codes.InvalidArgument,
+				err.Error(),
+			)
+		}
+
 		return nil, status.Error(
-			codes.InvalidArgument,
-			"Invalid payment request",
+			codes.Internal,
+			"Risk assessment failed",
 		)
 	}
 
-	if req.GetCurrency() != "EUR" {
-		return &pb.AssessPaymentResponse{
-			Decision: pb.RiskDecision_REJECTED,
-			Reason:   "Demo supports EUR only",
-		}, nil
-	}
+	var decision pb.RiskDecision
 
-	if req.GetAmountMinor() > 100000 {
-		return &pb.AssessPaymentResponse{
-			Decision: pb.RiskDecision_REJECTED,
-			Reason:   "Payment exceeds demo risk threshold",
-		}, nil
+	switch result.Decision {
+	case risk.Approved:
+		decision = pb.RiskDecision_APPROVED
+	case risk.Rejected:
+		decision = pb.RiskDecision_REJECTED
+	default:
+		return nil, status.Error(
+			codes.Internal,
+			"Unknown risk decision",
+		)
 	}
 
 	return &pb.AssessPaymentResponse{
-		Decision: pb.RiskDecision_APPROVED,
-		Reason:   "Risk assessment passed",
+		Decision: decision,
+		Reason:   result.Reason,
 	}, nil
 }
 
@@ -56,11 +75,12 @@ func main() {
 		log.Fatal(err)
 	}
 
+	engine := risk.NewEngine(100000)
 	server := grpc.NewServer()
 
 	pb.RegisterRiskServiceServer(
 		server,
-		&riskServer{},
+		&riskServer{engine: engine},
 	)
 
 	log.Println("Risk Service listening on port 50051")
