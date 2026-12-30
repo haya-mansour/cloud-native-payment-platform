@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+package risk.v1;
+
+option java_multiple_files = true;
+option java_package = "com.haya.payment.grpc";
+option go_package = "github.com/haya-mansour/cloud-native-payment-platform/risk-service/gen/riskv1;riskv1";
+
+service RiskService {
+  rpc AssessPayment(AssessPaymentRequest)
+      returns (AssessPaymentResponse);
+}
+
+message AssessPaymentRequest {
+  string payment_id = 1;
+  string account_id = 2;
+  int64 amount_minor = 3;
+  string currency = 4;
+}
+
+enum RiskDecision {
+  RISK_DECISION_UNSPECIFIED = 0;
+  APPROVED = 1;
+  REJECTED = 2;
+}
+
+message AssessPaymentResponse {
+  RiskDecision decision = 1;
+  string reason = 2;
+}
